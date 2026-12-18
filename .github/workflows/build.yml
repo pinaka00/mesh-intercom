@@ -13,10 +13,31 @@ jobs:
         with:
           distribution: 'temurin'
           java-version: '17'
-      - name: Fix Manifest Namespace
+      - name: Generate Icon & Fix Manifest
         run: |
           NS=$(echo "aHR0cDovL3NjaGVtYXMuYW5kcm9pZC5jb20vYXBrL3Jlcy9hbmRyb2lk" | base64 -d)
+          mkdir -p app/src/main/res/drawable app/src/main/res/mipmap-anydpi-v26
+          cat <<EOF > app/src/main/res/drawable/ic_launcher_background.xml
+          <vector xmlns:android="$NS" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+            <path android:fillColor="#000000" android:pathData="M0,0h108v108h-108z"/>
+            <path android:fillColor="#0D1F26" android:pathData="M54,54m-42,0a42,42 0,1 1,84 0a42,42 0,1 1,-84 0"/>
+          </vector>
+          EOF
+          cat <<EOF > app/src/main/res/drawable/ic_launcher_foreground.xml
+          <vector xmlns:android="$NS" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+            <path android:fillColor="#00000000" android:strokeColor="#4DD0E1" android:strokeWidth="3.5" android:strokeLineCap="round" android:pathData="M30,44 A26,26 0 0,1 78,44 M37,50 A18,18 0 0,1 71,50"/>
+            <path android:fillColor="#4DD0E1" android:pathData="M48,46 C48,42.7 50.7,40 54,40 C57.3,40 60,42.7 60,46 L60,58 C60,61.3 57.3,64 54,64 C50.7,64 48,61.3 48,58 Z"/>
+            <path android:fillColor="#00000000" android:strokeColor="#ECECEC" android:strokeWidth="3.2" android:strokeLineCap="round" android:pathData="M42,57 A12,12 0 0,0 66,57 M54,69 L54,76 M46,76 L62,76"/>
+          </vector>
+          EOF
+          cat <<EOF > app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml
+          <adaptive-icon xmlns:android="$NS">
+            <background android:drawable="@drawable/ic_launcher_background"/>
+            <foreground android:drawable="@drawable/ic_launcher_foreground"/>
+          </adaptive-icon>
+          EOF
           sed -i "s|xmlns:android=\"[^\"]*\"|xmlns:android=\"$NS\"|g" app/src/main/AndroidManifest.xml
+          sed -i 's|android:allowBackup="true"|android:allowBackup="true" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher"|g' app/src/main/AndroidManifest.xml
       - name: Initialize Gradle Wrapper
         run: gradle wrapper --gradle-version 8.7
       - name: Build Debug APK
