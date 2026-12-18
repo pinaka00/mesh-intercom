@@ -136,7 +136,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 }
-
 @Composable
 fun IntercomScreen(
     service: IntercomService?,
@@ -263,3 +262,82 @@ fun IntercomScreen(
                 colors = CardDefaults.cardColors(containerColor = selectedTheme.surface)
             ) {
                 Column(modifier = Modifier.padding(12.dp)) {
+                    Text("Connected Riders:", style = MaterialTheme.typography.titleSmall)
+                    Spacer(Modifier.height(4.dp))
+                    LazyColumn(modifier = Modifier.heightIn(max = 110.dp)) {
+                        items(mesh.connectedPeers.values.toList()) { peerName ->
+                            Text("• $peerName", style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.weight(1f))
+
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            FilledTonalButton(
+                enabled = mesh != null,
+                onClick = {
+                    isMuted = !isMuted
+                    mesh?.audioEngine?.isMuted = isMuted
+                }
+            ) { Text(if (isMuted) "Unmute Mic" else "Mute Mic") }
+
+            OutlinedButton(onClick = {
+                qrBitmap = null
+                isScanning = false
+                onStopSession()
+            }) { Text("Disconnect") }
+        }
+    }
+}
+
+fun generateQr(text: String): Bitmap {
+    val size = 512
+    val matrix = QRCodeWriter().encode(text, BarcodeFormat.QR_CODE, size, size)
+    return Bitmap.createBitmap(size, size, Bitmap.Config.RGB_565).apply {
+        for (x in 0 until size) {
+            for (y in 0 until size) {
+                setPixel(x, y, if (matrix[x, y]) AndroidColor.BLACK else AndroidColor.WHITE)
+            }
+        }
+    }
+}
+
+@Composable
+fun QrScannerBox(modifier: Modifier, onCodeScanned: (String) -> Unit) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val scanner = remember { BarcodeScanning.getClient() }
+
+    AndroidView(
+        modifier = modifier,
+        factory = { ctx ->
+            val previewView = PreviewView(ctx)
+            val cameraProviderFuture = ProcessCameraProvider.getInstance(ctx)
+            cameraProviderFuture.addListener({
+                val provider = cameraProviderFuture.get()
+                val preview = Preview.Builder().build().also {
+                    it.setSurfaceProvider(previewView.surfaceProvider)
+                }
+                val analysis = ImageAnalysis.Builder()
+                    .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                    .build()
+                analysis.setAnalyzer(ContextCompat.getMainExecutor(ctx)) { proxy ->
+                    val mediaImage = proxy.image
+                    if (mediaImage != null) {
+                        val image = InputImage.fromMediaImage(mediaImage, proxy.imageInfo.rotationDegrees)
+                        scanner.process(image)
+                            .addOnSuccessListener { barcodes ->
+                                barcodes.firstOrNull()?.rawValue?.let(onCodeScanned)
+                            }
+                            .addOnCompleteListener { proxy.close() }
+                    } else proxy.close()
+                }
+                provider.unbindAll()
+                provider.bindToLifecycle(lifecycleOwner, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis)
+            }, ContextCompat.getMainExecutor(ctx))
+            previewView
+        }
+    )
+}
