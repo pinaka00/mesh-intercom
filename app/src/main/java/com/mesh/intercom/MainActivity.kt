@@ -21,8 +21,8 @@ import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -38,6 +38,7 @@ import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.common.InputImage
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
+import kotlin.math.roundToInt
 
 enum class AmoledThemeOption(
     val label: String,
@@ -151,6 +152,8 @@ fun IntercomScreen(
     var nameInput by remember {
         mutableStateOf(prefs.getString("display_name", "Rider-${(100..999).random()}") ?: "Rider")
     }
+    var micGain by remember { mutableStateOf(prefs.getFloat("mic_gain", 1.0f)) }
+    var speakerBoost by remember { mutableStateOf(prefs.getFloat("speaker_boost", 1.2f)) }
     var qrBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var isScanning by remember { mutableStateOf(false) }
     var isMuted by remember { mutableStateOf(false) }
@@ -177,7 +180,10 @@ fun IntercomScreen(
     LaunchedEffect(Unit) { launcher.launch(permissions) }
 
     Column(
-        modifier = Modifier.fillMaxSize().padding(20.dp),
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(20.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -220,6 +226,7 @@ fun IntercomScreen(
                 prefs.edit().putString("display_name", nameInput.trim()).apply()
                 onStartSession {
                     mesh?.updateDisplayName(nameInput)
+                    mesh?.audioEngine?.setGainValues(micGain, speakerBoost)
                     val code = mesh?.startHosting() ?: return@onStartSession
                     qrBitmap = generateQr(code)
                 }
@@ -234,12 +241,13 @@ fun IntercomScreen(
 
         if (isScanning) {
             QrScannerBox(
-                modifier = Modifier.fillMaxWidth().height(230.dp),
+                modifier = Modifier.fillMaxWidth().height(220.dp),
                 onCodeScanned = { scanned ->
                     if (scanned.startsWith("MESH-")) {
                         isScanning = false
                         onStartSession {
                             mesh?.updateDisplayName(nameInput)
+                            mesh?.audioEngine?.setGainValues(micGain, speakerBoost)
                             mesh?.joinRoom(scanned)
                         }
                     }
@@ -251,9 +259,44 @@ fun IntercomScreen(
             Image(
                 bitmap = bmp.asImageBitmap(),
                 contentDescription = "Room QR",
-                modifier = Modifier.size(185.dp)
+                modifier = Modifier.size(180.dp)
             )
             Text("Friends can scan this QR to join")
+        }
+
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = selectedTheme.surface)
+        ) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    "Mic Gain: ${(micGain * 100).roundToInt()}%",
+                    style = MaterialTheme.typography.labelLarge
+                )
+                Slider(
+                    value = micGain,
+                    onValueChange = {
+                        micGain = it
+                        prefs.edit().putFloat("mic_gain", it).apply()
+                        mesh?.audioEngine?.setGainValues(micGain, speakerBoost)
+                    },
+                    valueRange = 0.5f..3.0f
+                )
+
+                Text(
+                    "Speaker Boost: ${(speakerBoost * 100).roundToInt()}%",
+                    style = MaterialTheme.typography.labelLarge
+                )
+                Slider(
+                    value = speakerBoost,
+                    onValueChange = {
+                        speakerBoost = it
+                        prefs.edit().putFloat("speaker_boost", it).apply()
+                        mesh?.audioEngine?.setGainValues(micGain, speakerBoost)
+                    },
+                    valueRange = 0.5f..3.0f
+                )
+            }
         }
 
         if (mesh != null && mesh.connectedPeers.isNotEmpty()) {
@@ -264,16 +307,14 @@ fun IntercomScreen(
                 Column(modifier = Modifier.padding(12.dp)) {
                     Text("Connected Riders:", style = MaterialTheme.typography.titleSmall)
                     Spacer(Modifier.height(4.dp))
-                    LazyColumn(modifier = Modifier.heightIn(max = 110.dp)) {
-                        items(mesh.connectedPeers.values.toList()) { peerName ->
-                            Text("• $peerName", style = MaterialTheme.typography.bodyMedium)
-                        }
+                    mesh.connectedPeers.values.forEach { peerName ->
+                        Text("• $peerName", style = MaterialTheme.typography.bodyMedium)
                     }
                 }
             }
         }
 
-        Spacer(Modifier.weight(1f))
+        Spacer(Modifier.height(8.dp))
 
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             FilledTonalButton(
