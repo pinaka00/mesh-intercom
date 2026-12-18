@@ -1,7 +1,7 @@
 package com.mesh.intercom
 
 import android.content.Context
-import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import com.google.android.gms.nearby.Nearby
 import com.google.android.gms.nearby.connection.*
@@ -14,13 +14,16 @@ import java.util.concurrent.atomic.AtomicInteger
 class MeshManager(context: Context) {
     private val client = Nearby.getConnectionsClient(context)
     val audioEngine = AudioEngine(context)
+    private val prefs = context.getSharedPreferences("mesh_prefs", Context.MODE_PRIVATE)
 
     val statusText = mutableStateOf("Idle — Ready to Host or Scan")
     val roomCode = mutableStateOf("")
-    val connectedPeers = mutableStateListOf<String>()
+    val displayName = mutableStateOf(
+        prefs.getString("display_name", "Rider-${(100..999).random()}") ?: "Rider"
+    )
+    val connectedPeers = mutableStateMapOf<String, String>()
 
     private val localNodeId: Long = UUID.randomUUID().mostSignificantBits
-    private val localName = "Node-${(100..999).random()}"
     private val sequenceCounter = AtomicInteger(0)
 
     private val seenPackets: MutableMap<String, Boolean> = Collections.synchronizedMap(
@@ -34,6 +37,14 @@ class MeshManager(context: Context) {
     companion object {
         private const val HEADER_SIZE = 13
         private const val MAX_HOPS: Byte = 4
+    }
+
+    fun updateDisplayName(newName: String) {
+        val cleaned = newName.trim().take(20)
+        if (cleaned.isNotEmpty()) {
+            displayName.value = cleaned
+            prefs.edit().putString("display_name", cleaned).apply()
+        }
     }
 
     fun startHosting(): String {
@@ -55,6 +66,7 @@ class MeshManager(context: Context) {
     private fun startMeshNode(serviceId: String) {
         stopAll()
         roomCode.value = serviceId
+        val activeName = displayName.value.ifBlank { "Rider-${(100..999).random()}" }
 
         audioEngine.startMicCapture { pcmBytes ->
             if (connectedPeers.isEmpty()) return@startMicCapture
@@ -69,35 +81,43 @@ class MeshManager(context: Context) {
         val advOptions = AdvertisingOptions.Builder().setStrategy(Strategy.P2P_CLUSTER).build()
         val discOptions = DiscoveryOptions.Builder().setStrategy(Strategy.P2P_CLUSTER).build()
 
-        client.startAdvertising(localName, serviceId, connectionLifecycle, advOptions)
+        client.startAdvertising(activeName, serviceId, connectionLifecycle, advOptions)
         client.startDiscovery(serviceId, endpointDiscovery, discOptions)
     }
 
     private val endpointDiscovery = object : EndpointDiscoveryCallback() {
         override fun onEndpointFound(endpointId: String, info: DiscoveredEndpointInfo) {
-            client.requestConnection(localName, endpointId, connectionLifecycle)
+            val activeName = displayName.value.ifBlank { "Rider-${(100..999).random()}" }
+            client.requestConnection(activeName, endpointId, connectionLifecycle)
         }
         override fun onEndpointLost(endpointId: String) {}
     }
 
+    private val pendingPeerNames = mutableMapOf<String, String>()
+
     private val connectionLifecycle = object : ConnectionLifecycleCallback() {
         override fun onConnectionInitiated(endpointId: String, info: ConnectionInfo) {
+            pendingPeerNames[endpointId] = info.endpointName
             client.acceptConnection(endpointId, payloadCallback)
         }
 
         override fun onConnectionResult(endpointId: String, result: ConnectionResolution) {
             if (result.status.isSuccess) {
-                if (!connectedPeers.contains(endpointId)) connectedPeers.add(endpointId)
-                statusText.value = "Mesh Active (${connectedPeers.size} direct link(s))"
+                val peerName = pendingPeerNames.remove(endpointId) ?: "Peer"
+                connectedPeers[endpointId] = peerName
+                statusText.value = "Mesh Active (${connectedPeers.size} connected)"
+            } else {
+                pendingPeerNames.remove(endpointId)
             }
         }
 
         override fun onDisconnected(endpointId: String) {
             connectedPeers.remove(endpointId)
+            pendingPeerNames.remove(endpointId)
             statusText.value = if (connectedPeers.isEmpty()) {
                 "Waiting for peers..."
             } else {
-                "Mesh Active (${connectedPeers.size} direct link(s))"
+                "Mesh Active (${connectedPeers.size} connected)"
             }
         }
     }
@@ -131,7 +151,7 @@ class MeshManager(context: Context) {
     }
 
     private fun broadcastToPeers(packet: ByteArray, excludeEndpointId: String?) {
-        val targets = connectedPeers.filter { it != excludeEndpointId }
+        val targets = connectedPeers.keys.filter { it != excludeEndpointId }
         if (targets.isNotEmpty()) {
             client.sendPayload(targets, Payload.fromBytes(packet))
         }
@@ -151,6 +171,7 @@ class MeshManager(context: Context) {
         client.stopDiscovery()
         client.stopAllEndpoints()
         connectedPeers.clear()
+        pendingPeerNames.clear()
         seenPackets.clear()
         roomCode.value = ""
         audioEngine.stopAll()
