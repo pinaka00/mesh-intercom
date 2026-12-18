@@ -6,7 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
 import android.graphics.Bitmap
-import android.graphics.Color
+import android.graphics.Color as AndroidColor
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
@@ -21,11 +21,15 @@ import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -34,6 +38,17 @@ import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.common.InputImage
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
+
+enum class AmoledThemeOption(
+    val label: String,
+    val background: Color,
+    val surface: Color,
+    val primary: Color
+) {
+    PURE_BLACK("Pure Black", Color(0xFF000000), Color(0xFF101010), Color(0xFF4DD0E1)),
+    DARK_GREY("Dark Grey", Color(0xFF121212), Color(0xFF1E1E1E), Color(0xFF81C784)),
+    MIDNIGHT("Midnight", Color(0xFF050A14), Color(0xFF0D1626), Color(0xFF64B5F6))
+}
 
 class MainActivity : ComponentActivity() {
     private var intercomService by mutableStateOf<IntercomService?>(null)
@@ -56,10 +71,36 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
 
         setContent {
-            MaterialTheme(colorScheme = darkColorScheme()) {
-                Surface(modifier = Modifier.fillMaxSize()) {
+            val prefs = remember { getSharedPreferences("mesh_prefs", Context.MODE_PRIVATE) }
+            var selectedTheme by remember {
+                val saved = prefs.getString("amoled_theme", AmoledThemeOption.PURE_BLACK.name)
+                mutableStateOf(
+                    AmoledThemeOption.entries.firstOrNull { it.name == saved }
+                        ?: AmoledThemeOption.PURE_BLACK
+                )
+            }
+
+            val colors = darkColorScheme(
+                background = selectedTheme.background,
+                surface = selectedTheme.surface,
+                surfaceVariant = selectedTheme.surface,
+                primary = selectedTheme.primary,
+                onBackground = Color(0xFFECECEC),
+                onSurface = Color(0xFFECECEC)
+            )
+
+            MaterialTheme(colorScheme = colors) {
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = selectedTheme.background
+                ) {
                     IntercomScreen(
                         service = intercomService,
+                        selectedTheme = selectedTheme,
+                        onThemeSelected = { option ->
+                            selectedTheme = option
+                            prefs.edit().putString("amoled_theme", option.name).apply()
+                        },
                         onStartSession = { action ->
                             val intent = Intent(this, IntercomService::class.java)
                             ContextCompat.startForegroundService(this, intent)
@@ -99,10 +140,18 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun IntercomScreen(
     service: IntercomService?,
+    selectedTheme: AmoledThemeOption,
+    onThemeSelected: (AmoledThemeOption) -> Unit,
     onStartSession: (() -> Unit) -> Unit,
     onStopSession: () -> Unit
 ) {
+    val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences("mesh_prefs", Context.MODE_PRIVATE) }
     val mesh = service?.meshManager
+
+    var nameInput by remember {
+        mutableStateOf(prefs.getString("display_name", "Rider-${(100..999).random()}") ?: "Rider")
+    }
     var qrBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var isScanning by remember { mutableStateOf(false) }
     var isMuted by remember { mutableStateOf(false) }
@@ -129,11 +178,38 @@ fun IntercomScreen(
     LaunchedEffect(Unit) { launcher.launch(permissions) }
 
     Column(
-        modifier = Modifier.fillMaxSize().padding(24.dp),
+        modifier = Modifier.fillMaxSize().padding(20.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text("Mesh Voice Intercom", style = MaterialTheme.typography.headlineMedium)
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)
+        ) {
+            AmoledThemeOption.entries.forEach { option ->
+                FilterChip(
+                    selected = selectedTheme == option,
+                    onClick = { onThemeSelected(option) },
+                    label = { Text(option.label) }
+                )
+            }
+        }
+
+        OutlinedTextField(
+            value = nameInput,
+            onValueChange = { updated ->
+                nameInput = updated.take(20)
+                prefs.edit().putString("display_name", nameInput.trim()).apply()
+                mesh?.updateDisplayName(nameInput)
+            },
+            label = { Text("Your Display Name") },
+            singleLine = true,
+            enabled = mesh == null || mesh.connectedPeers.isEmpty(),
+            modifier = Modifier.fillMaxWidth()
+        )
+
         Text(
             mesh?.statusText?.value ?: "Idle — Ready to Host or Scan",
             style = MaterialTheme.typography.bodyLarge
@@ -142,7 +218,9 @@ fun IntercomScreen(
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Button(onClick = {
                 isScanning = false
+                prefs.edit().putString("display_name", nameInput.trim()).apply()
                 onStartSession {
+                    mesh?.updateDisplayName(nameInput)
                     val code = mesh?.startHosting() ?: return@onStartSession
                     qrBitmap = generateQr(code)
                 }
@@ -151,16 +229,18 @@ fun IntercomScreen(
             Button(onClick = {
                 qrBitmap = null
                 isScanning = true
+                prefs.edit().putString("display_name", nameInput.trim()).apply()
             }) { Text("Scan QR to Join") }
         }
 
         if (isScanning) {
             QrScannerBox(
-                modifier = Modifier.fillMaxWidth().height(280.dp),
+                modifier = Modifier.fillMaxWidth().height(230.dp),
                 onCodeScanned = { scanned ->
                     if (scanned.startsWith("MESH-")) {
                         isScanning = false
                         onStartSession {
+                            mesh?.updateDisplayName(nameInput)
                             mesh?.joinRoom(scanned)
                         }
                     }
@@ -172,76 +252,14 @@ fun IntercomScreen(
             Image(
                 bitmap = bmp.asImageBitmap(),
                 contentDescription = "Room QR",
-                modifier = Modifier.size(220.dp)
+                modifier = Modifier.size(185.dp)
             )
             Text("Friends can scan this QR to join")
         }
 
-        Spacer(Modifier.weight(1f))
-
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            FilledTonalButton(
-                enabled = mesh != null,
-                onClick = {
-                    isMuted = !isMuted
-                    mesh?.audioEngine?.isMuted = isMuted
-                }
-            ) { Text(if (isMuted) "Unmute Mic" else "Mute Mic") }
-
-            OutlinedButton(onClick = {
-                qrBitmap = null
-                isScanning = false
-                onStopSession()
-            }) { Text("Disconnect") }
-        }
-    }
-}
-
-fun generateQr(text: String): Bitmap {
-    val size = 512
-    val matrix = QRCodeWriter().encode(text, BarcodeFormat.QR_CODE, size, size)
-    return Bitmap.createBitmap(size, size, Bitmap.Config.RGB_565).apply {
-        for (x in 0 until size) {
-            for (y in 0 until size) {
-                setPixel(x, y, if (matrix[x, y]) Color.BLACK else Color.WHITE)
-            }
-        }
-    }
-}
-
-@Composable
-fun QrScannerBox(modifier: Modifier, onCodeScanned: (String) -> Unit) {
-    val lifecycleOwner = LocalLifecycleOwner.current
-    val scanner = remember { BarcodeScanning.getClient() }
-
-    AndroidView(
-        modifier = modifier,
-        factory = { ctx ->
-            val previewView = PreviewView(ctx)
-            val cameraProviderFuture = ProcessCameraProvider.getInstance(ctx)
-            cameraProviderFuture.addListener({
-                val provider = cameraProviderFuture.get()
-                val preview = Preview.Builder().build().also {
-                    it.setSurfaceProvider(previewView.surfaceProvider)
-                }
-                val analysis = ImageAnalysis.Builder()
-                    .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                    .build()
-                analysis.setAnalyzer(ContextCompat.getMainExecutor(ctx)) { proxy ->
-                    val mediaImage = proxy.image
-                    if (mediaImage != null) {
-                        val image = InputImage.fromMediaImage(mediaImage, proxy.imageInfo.rotationDegrees)
-                        scanner.process(image)
-                            .addOnSuccessListener { barcodes ->
-                                barcodes.firstOrNull()?.rawValue?.let(onCodeScanned)
-                            }
-                            .addOnCompleteListener { proxy.close() }
-                    } else proxy.close()
-                }
-                provider.unbindAll()
-                provider.bindToLifecycle(lifecycleOwner, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis)
-            }, ContextCompat.getMainExecutor(ctx))
-            previewView
-        }
-    )
-}
+        if (mesh != null && mesh.connectedPeers.isNotEmpty()) {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = selectedTheme.surface)
+            ) {
+                Column(modifier = Modifier.padding(12.dp)) {
