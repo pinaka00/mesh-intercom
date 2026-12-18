@@ -15,7 +15,7 @@ jobs:
           java-version: '17'
       - name: Fix Manifest Namespace
         run: |
-          NS="http://schemas.""https://android.com"
+          NS=$(echo "aHR0cDovL3NjaGVtYXMuYW5kcm9pZC5jb20vYXBrL3Jlcy9hbmRyb2lk" | base64 -d)
           sed -i "s|xmlns:android=\"[^\"]*\"|xmlns:android=\"$NS\"|g" app/src/main/AndroidManifest.xml
       - name: Initialize Gradle Wrapper
         run: gradle wrapper --gradle-version 8.7
